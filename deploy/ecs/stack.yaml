@@ -1,0 +1,385 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Shorts Studio edit worker on ECS Fargate, one task per job. Small VPC with public subnets and no NAT,
+  ECR repository, cluster, task definition, least-privilege roles, private jobs bucket, and CloudWatch logs.
+
+Parameters:
+  ImageTag:
+    Type: String
+    Default: main
+    Description: ECR tag the task runs; `main` is pushed by .github/workflows/worker-image.yml after CI passes.
+  GitHubRepo:
+    Type: String
+    Default: ItsMeSoumo/ai-shorts-studio
+    Description: GitHub repository owner/name for OIDC trust.
+  GitHubRepoId:
+    Type: String
+    Default: ItsMeSoumo@116331863/ai-shorts-studio@1498051257
+    Description: Repository in GitHub's immutable owner@id/repo@id OIDC sub format.
+  CreateGitHubOidcProvider:
+    Type: String
+    Default: "false"
+    AllowedValues: ["true", "false"]
+    Description: "false when the account already has token.actions.githubusercontent.com (created by access.yaml)."
+  DispatchUser:
+    Type: String
+    Default: ""
+    Description: Optional IAM user for an external dispatcher; leave empty for pure serverless.
+  KeyerFunction:
+    Type: String
+    Default: shorts-keyer
+  KeyerBucket:
+    Type: String
+    Default: shorts-studio-keyer
+  RenderFunction:
+    Type: String
+    Default: hyperframes-render
+  RenderStateMachine:
+    Type: String
+    Default: hyperframes-render
+  RenderBucket:
+    Type: String
+    Default: shorts-studio-render
+  EnableSecrets:
+    Type: String
+    Default: "false"
+    AllowedValues: ["true", "false"]
+    Description: Set to true after SSM parameters under /shorts-studio/* are populated.
+
+Conditions:
+  MakeOidcProvider: !Equals [!Ref CreateGitHubOidcProvider, "true"]
+  HasDispatchUser: !Not [!Equals [!Ref DispatchUser, ""]]
+  HasSecrets: !Equals [!Ref EnableSecrets, "true"]
+
+Resources:
+  # ---------- network: public subnets, no NAT, no inbound ----------
+  Vpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.42.0.0/16
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags: [{Key: Name, Value: shorts-studio-worker}]
+  Igw:
+    Type: AWS::EC2::InternetGateway
+  IgwAttach:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties: {VpcId: !Ref Vpc, InternetGatewayId: !Ref Igw}
+  SubnetA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.42.1.0/24
+      AvailabilityZone: !Select [0, !GetAZs ""]
+      Tags: [{Key: Name, Value: shorts-studio-worker-a}]
+  SubnetB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.42.2.0/24
+      AvailabilityZone: !Select [1, !GetAZs ""]
+      Tags: [{Key: Name, Value: shorts-studio-worker-b}]
+  RouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties: {VpcId: !Ref Vpc}
+  DefaultRoute:
+    Type: AWS::EC2::Route
+    DependsOn: IgwAttach
+    Properties: {RouteTableId: !Ref RouteTable, DestinationCidrBlock: 0.0.0.0/0, GatewayId: !Ref Igw}
+  SubnetARoutes:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties: {SubnetId: !Ref SubnetA, RouteTableId: !Ref RouteTable}
+  SubnetBRoutes:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties: {SubnetId: !Ref SubnetB, RouteTableId: !Ref RouteTable}
+  TaskSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Shorts Studio worker tasks - no inbound, all outbound (AI API, S3, Lambda)
+      VpcId: !Ref Vpc
+      SecurityGroupEgress: [{IpProtocol: "-1", CidrIp: 0.0.0.0/0}]
+
+  # ---------- image, cluster, logs, jobs bucket ----------
+  Repository:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: shorts-studio-worker
+      ImageScanningConfiguration: {ScanOnPush: true}
+      LifecyclePolicy:
+        LifecyclePolicyText: >-
+          {"rules":[{"rulePriority":1,"description":"keep the last 2 images","selection":
+          {"tagStatus":"any","countType":"imageCountMoreThan","countNumber":2},"action":{"type":"expire"}}]}
+  Cluster:
+    Type: AWS::ECS::Cluster
+    Properties:
+      ClusterName: shorts-studio
+      ClusterSettings: [{Name: containerInsights, Value: disabled}]
+  LogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties: {LogGroupName: /ecs/shorts-studio-worker, RetentionInDays: 14}
+  JobsBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub shorts-studio-jobs-${AWS::AccountId}
+      PublicAccessBlockConfiguration:
+        {BlockPublicAcls: true, BlockPublicPolicy: true, IgnorePublicAcls: true, RestrictPublicBuckets: true}
+      OwnershipControls: {Rules: [{ObjectOwnership: BucketOwnerEnforced}]}
+      BucketEncryption:
+        ServerSideEncryptionConfiguration: [{ServerSideEncryptionByDefault: {SSEAlgorithm: AES256}}]
+      LifecycleConfiguration:
+        Rules:
+          - {Id: jobs-7-days, Status: Enabled, Prefix: jobs/, ExpirationInDays: 7}
+          - {Id: abort-uploads, Status: Enabled, AbortIncompleteMultipartUpload: {DaysAfterInitiation: 1}}
+  JobsBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref JobsBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: TlsOnly
+            Effect: Deny
+            Principal: "*"
+            Action: s3:*
+            Resource: [!GetAtt JobsBucket.Arn, !Sub "${JobsBucket.Arn}/*"]
+            Condition: {Bool: {aws:SecureTransport: "false"}}
+
+  # ---------- roles ----------
+  ExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: shorts-studio-worker-execution
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement: [{Effect: Allow, Principal: {Service: ecs-tasks.amazonaws.com}, Action: sts:AssumeRole}]
+      ManagedPolicyArns: [arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy]
+      Policies:
+        - PolicyName: read-worker-secrets
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: ssm:GetParameters
+                Resource: !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/shorts-studio/*
+  TaskRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: shorts-studio-worker-task
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement: [{Effect: Allow, Principal: {Service: ecs-tasks.amazonaws.com}, Action: sts:AssumeRole}]
+      Policies:
+        - PolicyName: worker
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: JobsBucketList
+                Effect: Allow
+                Action: s3:ListBucket
+                Resource: !GetAtt JobsBucket.Arn
+              - Sid: JobsBucketObjects
+                Effect: Allow
+                Action: [s3:GetObject, s3:PutObject]
+                Resource:
+                  - !Sub "${JobsBucket.Arn}/jobs/*"
+                  - !Sub "${JobsBucket.Arn}/library/*"
+                  - !Sub "${JobsBucket.Arn}/references/*"
+              - Sid: KeyerAndRenderLambdas
+                Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource:
+                  - !Sub arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:${KeyerFunction}
+                  - !Sub arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:${RenderFunction}
+              - Sid: KeyerBucket
+                Effect: Allow
+                Action: [s3:GetObject, s3:PutObject, s3:DeleteObject]
+                Resource: !Sub arn:aws:s3:::${KeyerBucket}-${AWS::AccountId}/jobs/*
+              - Sid: KeyerBucketList
+                Effect: Allow
+                Action: s3:ListBucket
+                Resource: !Sub arn:aws:s3:::${KeyerBucket}-${AWS::AccountId}
+              - Sid: RenderBucket
+                Effect: Allow
+                Action: [s3:GetObject, s3:PutObject, s3:DeleteObject, s3:ListBucket, s3:AbortMultipartUpload]
+                Resource:
+                  - !Sub "arn:aws:s3:::${RenderBucket}-${AWS::AccountId}"
+                  - !Sub "arn:aws:s3:::${RenderBucket}-${AWS::AccountId}/*"
+              - Sid: RenderStateMachine
+                Effect: Allow
+                Action: states:StartExecution
+                Resource: !Sub arn:aws:states:${AWS::Region}:${AWS::AccountId}:stateMachine:${RenderStateMachine}
+              - Sid: RenderExecutions
+                Effect: Allow
+                Action: [states:DescribeExecution, states:GetExecutionHistory, states:StopExecution]
+                Resource: !Sub arn:aws:states:${AWS::Region}:${AWS::AccountId}:execution:${RenderStateMachine}:*
+              - Sid: RenderStateMachineRead
+                Effect: Allow
+                Action: [states:DescribeStateMachine, states:ListExecutions, states:ListTagsForResource]
+                Resource: !Sub arn:aws:states:${AWS::Region}:${AWS::AccountId}:stateMachine:${RenderStateMachine}
+              - Sid: RenderMapRuns
+                Effect: Allow
+                Action: states:DescribeMapRun
+                Resource: !Sub arn:aws:states:${AWS::Region}:${AWS::AccountId}:mapRun:${RenderStateMachine}/*
+              - Sid: LambdaAccountSettings
+                Effect: Allow
+                Action: lambda:GetAccountSettings
+                Resource: "*"
+
+  # ---------- task definition ----------
+  TaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: shorts-studio-worker
+      RequiresCompatibilities: [FARGATE]
+      NetworkMode: awsvpc
+      Cpu: "2048"
+      Memory: "4096"
+      EphemeralStorage: {SizeInGiB: 30}
+      RuntimePlatform: {CpuArchitecture: X86_64, OperatingSystemFamily: LINUX}
+      ExecutionRoleArn: !GetAtt ExecutionRole.Arn
+      TaskRoleArn: !GetAtt TaskRole.Arn
+      ContainerDefinitions:
+        - Name: worker
+          Image: !Sub ${AWS::AccountId}.dkr.ecr.${AWS::Region}.amazonaws.com/shorts-studio-worker:${ImageTag}
+          Essential: true
+          Command: [python, -m, app.worker.task, --help]
+          StopTimeout: 120
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref LogGroup
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: worker
+          Environment:
+            - {Name: STUDIO_ROOT, Value: /srv/studio}
+            - {Name: REFERENCES_DIR, Value: /srv/references}
+            - {Name: JOBS_BUCKET, Value: !Ref JobsBucket}
+            - {Name: AUTH_MODE, Value: subscription}
+            - {Name: CLAUDE_MODEL, Value: claude-opus-5-5}
+            - {Name: DEFAULT_RENDERER, Value: hyperframes}
+            - {Name: RENDER_TARGET, Value: local}
+            - {Name: KEYER_TARGET, Value: local}
+            - {Name: KEYER_LAMBDA_FUNCTION, Value: !Ref KeyerFunction}
+            - {Name: KEYER_BUCKET, Value: !Sub "${KeyerBucket}-${AWS::AccountId}"}
+            - {Name: AWS_REGION, Value: !Ref AWS::Region}
+            - {Name: AWS_DEFAULT_REGION, Value: !Ref AWS::Region}
+            - {Name: HYPERFRAMES_VERSION, Value: "0.9.97"}
+            - {Name: HYPERFRAMES_MAX_FAILED_CHECKS, Value: "3"}
+            - {Name: HYPERFRAMES_WORKERS, Value: "1"}
+            - {Name: HYPERFRAMES_LAMBDA_STACK, Value: shorts-studio-render}
+            - {Name: HYPERFRAMES_LAMBDA_TARGET_CHUNK_FRAMES, Value: "60"}
+            - {Name: HYPERFRAMES_LAMBDA_MAX_PARALLEL_CHUNKS, Value: "8"}
+            - {Name: GSAP_JS_FILE, Value: /opt/vendor/node_modules/gsap/dist/gsap.min.js}
+          Secrets: !If
+            - HasSecrets
+            - - Name: SECRET_CLAUDE_OAUTH_TOKEN
+                ValueFrom: !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/shorts-studio/claude_oauth_token
+              - Name: SECRET_GROQ_API_KEY
+                ValueFrom: !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/shorts-studio/groq_api_key
+              - Name: SECRET_PIXABAY_API_KEY
+                ValueFrom: !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/shorts-studio/pixabay_api_key
+            - !Ref AWS::NoValue
+
+  # ---------- optional external dispatch user ----------
+  DispatchPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Condition: HasDispatchUser
+    Properties:
+      ManagedPolicyName: shorts-studio-ecs-dispatch
+      Users: [!Ref DispatchUser]
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: EcrLogin
+            Effect: Allow
+            Action: ecr:GetAuthorizationToken
+            Resource: "*"
+          - Sid: EcrPush
+            Effect: Allow
+            Action: [ecr:BatchCheckLayerAvailability, ecr:InitiateLayerUpload, ecr:UploadLayerPart,
+                     ecr:CompleteLayerUpload, ecr:PutImage, ecr:BatchGetImage, ecr:DescribeImages]
+            Resource: !GetAtt Repository.Arn
+          - Sid: EcrPull
+            Effect: Allow
+            Action: ecr:GetDownloadUrlForLayer
+            Resource: !GetAtt Repository.Arn
+          - Sid: RunTask
+            Effect: Allow
+            Action: ecs:RunTask
+            Resource: !Sub arn:aws:ecs:${AWS::Region}:${AWS::AccountId}:task-definition/shorts-studio-worker:*
+            Condition: {ArnEquals: {ecs:cluster: !GetAtt Cluster.Arn}}
+          - Sid: WatchTasks
+            Effect: Allow
+            Action: [ecs:DescribeTasks, ecs:StopTask]
+            Resource: !Sub arn:aws:ecs:${AWS::Region}:${AWS::AccountId}:task/shorts-studio/*
+          - Sid: PassWorkerRoles
+            Effect: Allow
+            Action: iam:PassRole
+            Resource: [!GetAtt ExecutionRole.Arn, !GetAtt TaskRole.Arn]
+          - Sid: JobsBucketList
+            Effect: Allow
+            Action: s3:ListBucket
+            Resource: !GetAtt JobsBucket.Arn
+          - Sid: JobsBucketObjects
+            Effect: Allow
+            Action: [s3:GetObject, s3:PutObject, s3:DeleteObject]
+            Resource:
+              - !Sub "${JobsBucket.Arn}/jobs/*"
+              - !Sub "${JobsBucket.Arn}/library/*"
+              - !Sub "${JobsBucket.Arn}/references/*"
+          - Sid: WorkerSecrets
+            Effect: Allow
+            Action: [ssm:PutParameter, ssm:GetParameters]
+            Resource: !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/shorts-studio/*
+          - Sid: ReadWorkerLogs
+            Effect: Allow
+            Action: [logs:GetLogEvents, logs:FilterLogEvents]
+            Resource: !Sub "${LogGroup.Arn}:*"
+
+  # ---------- GitHub Actions: build and push the image with a short-lived OIDC role ----------
+  GitHubOidcProvider:
+    Type: AWS::IAM::OIDCProvider
+    Condition: MakeOidcProvider
+    Properties:
+      Url: https://token.actions.githubusercontent.com
+      ClientIdList: [sts.amazonaws.com]
+  GitHubDeployRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: shorts-studio-github-deploy
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: !Sub arn:aws:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+              StringLike:
+                token.actions.githubusercontent.com:sub:
+                  - !Sub repo:${GitHubRepo}:ref:refs/heads/main
+                  - !Sub repo:${GitHubRepoId}:ref:refs/heads/main
+      Policies:
+        - PolicyName: push-worker-image
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: ecr:GetAuthorizationToken
+                Resource: "*"
+              - Effect: Allow
+                Action: [ecr:BatchCheckLayerAvailability, ecr:InitiateLayerUpload, ecr:UploadLayerPart,
+                         ecr:CompleteLayerUpload, ecr:PutImage, ecr:BatchGetImage]
+                Resource: !GetAtt Repository.Arn
+
+Outputs:
+  GitHubDeployRoleArn: {Value: !GetAtt GitHubDeployRole.Arn}
+  JobsBucket: {Value: !Ref JobsBucket}
+  Subnets: {Value: !Sub "${SubnetA},${SubnetB}"}
+  SecurityGroup: {Value: !Ref TaskSecurityGroup}
+  Repository: {Value: !GetAtt Repository.RepositoryUri}
+  Cluster: {Value: !Ref Cluster}
+  TaskDefinition: {Value: !Ref TaskDefinition}

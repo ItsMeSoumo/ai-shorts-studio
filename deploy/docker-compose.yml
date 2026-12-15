@@ -1,0 +1,62 @@
+# Shorts Studio on the server (Lightsail + Fargate + Lambda, ADR-0003, ADR-0016, ADR-0019).
+# On the server, deploy/update.sh pulls the CI-built image from ECR, tags it shorts-studio:latest and runs
+#   COMPOSE_PROFILES=worker docker compose -f deploy/docker-compose.yml up -d --no-build
+# The worker dispatches edits and studies to Fargate (WORKER_TARGET=ecs) and downloads long videos and references.
+# `--build` still works for a local copy without ECR.
+name: shorts-studio
+
+x-studio: &studio
+  build:
+    context: ..
+    dockerfile: Dockerfile
+  image: shorts-studio:latest
+  restart: unless-stopped
+  env_file: /etc/shorts-studio/studio.env          # non-secret settings, written by deploy/bootstrap*.sh
+  environment:
+    DATABASE_URL: sqlite:////data/studio.db
+  volumes:
+    - studio-data:/data                            # SQLite database
+    - studio-jobs:/srv/studio/jobs                 # job folders (one per short)
+    - studio-sources:/srv/studio/sources           # Drive videos (raw file auto-deleted after 24 h, ADR-0009),
+                                                   # transcripts and clip lists
+    - studio-library:/srv/studio/library           # B-roll library the agent fills
+    - /etc/shorts-studio/secrets:/run/studio-secrets:ro   # token/key files, read-only
+    - /srv/shorts-references:/srv/references             # reference library on the server SSD (ADR-0008); the
+                                                         # worker adds references marketing brings in (ADR-0018)
+  logging:
+    driver: json-file
+    options: { max-size: "20m", max-file: "5" }
+
+services:
+  app:
+    <<: *studio
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  worker:
+    <<: *studio
+    profiles: ["worker"]
+    command: ["python", "-m", "app.worker.queue"]
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports: ["80:80", "443:443"]
+    env_file: /etc/shorts-studio/studio.env
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - /etc/shorts-studio/caddy-users:/etc/caddy/users:ro   # one "user bcrypt-hash" line per person
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on: [app]
+
+volumes:
+  studio-data:
+  studio-jobs:
+  studio-sources:
+  studio-library:
+  caddy-data:
+  caddy-config:

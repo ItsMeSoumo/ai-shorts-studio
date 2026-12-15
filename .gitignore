@@ -1,0 +1,56 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+*.egg-info/
+
+# Secrets and local config
+.env
+*.key
+*_token*
+*service-account*.json
+*service_account*.json
+!**/*.example
+
+# Job outputs, media and large study material (never in git)
+jobs/*
+!jobs/.gitkeep
+samples/
+library/broll/
+library/.cache/
+library/sheets/
+references/**/*.mp4
+references/**/frames/
+# Reference images are third-party video frames (and the presenter's face): keep them out of git; sync separately.
+references/**/*.png
+references/**/*.jpg
+references/**/*.jpeg
+references/**/*.vtt
+*.mp4
+*.mov
+*.wav
+*.webm
+
+# Node / frontend (M3)
+node_modules/
+web/dist/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Local run logs, database and uploads
+logs/
+studio.db*
+uploads/
+# Long videos, transcripts and cuts for the clip finder (personal information: faces, voices)
+sources/
+*.tsbuildinfo
+library/music/
+
+# ADR-0031: each workspace's outro is a small, approved brand asset and ships with the code
+!assets/brand/**/*.mp4
+
+# Serverless build output (ADR-0033)
+build/

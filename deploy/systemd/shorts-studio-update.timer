@@ -1,0 +1,10 @@
+[Unit]
+Description=Check for a new Shorts Studio image every 5 minutes
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+Unit=shorts-studio-update.service
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,35 @@
+# Never in the image: secrets, local data, media, caches, build output made elsewhere
+.env
+*.key
+*_token*
+.git
+.venv
+**/__pycache__
+.pytest_cache
+.ruff_cache
+*.egg-info
+studio.db*
+jobs/*
+!jobs/.gitkeep
+samples/
+library/broll/
+library/.cache/
+library/sheets/
+# reference notes (source.yaml, BREAKDOWN.md) go in the image; media stays out (ADR-0008)
+references/**/frames/
+references/**/*.png
+references/**/*.jpg
+references/**/*.jpeg
+references/**/*.vtt
+sources/
+logs/
+web/node_modules
+web/dist
+node_modules
+*.mp4
+*.mov
+*.wav
+*.webm
+
+# ADR-0031: brand outros ship in the image
+!assets/brand/**/*.mp4

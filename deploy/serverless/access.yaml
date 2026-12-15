@@ -1,0 +1,300 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Access and IAM boundary for deploying the serverless Shorts Studio (stacks shorts-studio-next*).
+  Deployed once by the account owner. Creates (1) the GitHub OIDC identity provider (optional),
+  (2) a permissions boundary that every role of the new stack must carry, (3) the CloudFormation execution role
+  that creates the stack resources, and (4) the GitHub Actions OIDC deploy role scoped strictly to this repository.
+
+Parameters:
+  Prefix:
+    Type: String
+    Default: shorts-next
+    AllowedPattern: "^[a-z][a-z0-9-]{2,20}$"
+    Description: Name prefix of every role, table, queue, function and state machine of the new stack.
+  BucketPrefix:
+    Type: String
+    Default: shorts-studio-next
+    Description: Name prefix of the new stack's S3 buckets and ECR repositories, and of its CloudFormation stacks.
+  GitHubRepo:
+    Type: String
+    Default: ItsMeSoumo/ai-shorts-studio
+    Description: GitHub repository owner/name for OIDC trust.
+  GitHubRepoId:
+    Type: String
+    Default: ItsMeSoumo@116331863/ai-shorts-studio@1498051257
+    Description: Repository in GitHub's immutable owner@id/repo@id OIDC sub format.
+  CreateGitHubOidcProvider:
+    Type: String
+    Default: "true"
+    AllowedValues: ["true", "false"]
+    Description: Set to false if token.actions.githubusercontent.com already exists in this AWS account.
+
+Conditions:
+  MakeOidcProvider: !Equals [!Ref CreateGitHubOidcProvider, "true"]
+
+Resources:
+  GitHubOidcProvider:
+    Type: AWS::IAM::OIDCProvider
+    Condition: MakeOidcProvider
+    Properties:
+      Url: https://token.actions.githubusercontent.com
+      ClientIdList: [sts.amazonaws.com]
+
+  # ---------- (1) The most any role of the new stack may ever do ----------
+  RoleBoundary:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: !Sub ${Prefix}-role-boundary
+      Description: Permissions boundary for every role created by the shorts-studio-next stacks.
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: OwnData
+            Effect: Allow
+            Action: [dynamodb:*, sqs:*, states:*, s3:*]
+            Resource:
+              - !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${Prefix}-*
+              - !Sub arn:aws:sqs:${AWS::Region}:${AWS::AccountId}:${Prefix}-*
+              - !Sub arn:aws:states:${AWS::Region}:${AWS::AccountId}:stateMachine:${Prefix}-*
+              - !Sub arn:aws:states:${AWS::Region}:${AWS::AccountId}:execution:${Prefix}-*:*
+              - !Sub arn:aws:s3:::${BucketPrefix}-*
+          - Sid: SharedRenderAndKeyer
+            Effect: Allow
+            Action: [lambda:InvokeFunction, states:StartExecution, states:DescribeExecution, states:DescribeMapRun,
+                     states:ListMapRuns, s3:GetObject, s3:PutObject, s3:ListBucket, s3:DeleteObject]
+            Resource:
+              - !Sub arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:${Prefix}-*
+              - !Sub arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:shorts-keyer
+              - !Sub arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:hyperframes-render
+              - !Sub arn:aws:states:${AWS::Region}:${AWS::AccountId}:stateMachine:hyperframes-render
+              - !Sub arn:aws:states:${AWS::Region}:${AWS::AccountId}:execution:hyperframes-render:*
+              - !Sub arn:aws:states:${AWS::Region}:${AWS::AccountId}:mapRun:hyperframes-render/*
+              - !Sub arn:aws:s3:::${BucketPrefix}-keyer-${AWS::AccountId}
+              - !Sub arn:aws:s3:::${BucketPrefix}-keyer-${AWS::AccountId}/*
+              - !Sub arn:aws:s3:::${BucketPrefix}-render-${AWS::AccountId}
+              - !Sub arn:aws:s3:::${BucketPrefix}-render-${AWS::AccountId}/*
+          - Sid: RunTasks
+            Effect: Allow
+            Action: [ecs:RunTask, ecs:StopTask, ecs:DescribeTasks, ecs:TagResource]
+            Resource: "*"
+          - Sid: PassOnlyOwnRoles
+            Effect: Allow
+            Action: iam:PassRole
+            Resource: !Sub arn:aws:iam::${AWS::AccountId}:role/${Prefix}-*
+          - Sid: ReadOwnAndSharedParameters
+            Effect: Allow
+            Action: [ssm:GetParameter, ssm:GetParameters]
+            Resource:
+              - !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/shorts-studio/*
+              - !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${BucketPrefix}/*
+          - Sid: Plumbing
+            Effect: Allow
+            Action: [logs:CreateLogGroup, logs:CreateLogStream, logs:PutLogEvents, logs:GetLogEvents,
+                     logs:FilterLogEvents, ecr:GetAuthorizationToken, ecr:BatchGetImage,
+                     ecr:GetDownloadUrlForLayer, ecr:BatchCheckLayerAvailability, xray:PutTraceSegments,
+                     xray:PutTelemetryRecords, cloudwatch:PutMetricData, kms:Decrypt,
+                     events:PutTargets, events:PutRule, events:DescribeRule]
+            Resource: "*"
+
+  # ---------- (2) The role CloudFormation uses to build the new stack ----------
+  CfnExecRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub ${Prefix}-cfn-exec
+      Description: Used only by CloudFormation for shorts-studio-next* stacks.
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: {Service: cloudformation.amazonaws.com}
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals: {aws:SourceAccount: !Ref AWS::AccountId}
+      Policies:
+        - PolicyName: build-shorts-studio-next
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: OwnNamedResourcesOnly
+                Effect: Allow
+                Action: [dynamodb:*, sqs:*, states:*, lambda:*, events:*, scheduler:*, sns:*, ecs:*]
+                Resource:
+                  - !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${Prefix}-*
+                  - !Sub arn:aws:sqs:${AWS::Region}:${AWS::AccountId}:${Prefix}-*
+                  - !Sub arn:aws:states:${AWS::Region}:${AWS::AccountId}:stateMachine:${Prefix}-*
+                  - !Sub arn:aws:states:${AWS::Region}:${AWS::AccountId}:execution:${Prefix}-*:*
+                  - !Sub arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:${Prefix}-*
+                  - !Sub arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:event-source-mapping:*
+                  - !Sub arn:aws:events:${AWS::Region}:${AWS::AccountId}:rule/${Prefix}-*
+                  - !Sub arn:aws:scheduler:${AWS::Region}:${AWS::AccountId}:schedule/*/${Prefix}-*
+                  - !Sub arn:aws:sns:${AWS::Region}:${AWS::AccountId}:${Prefix}-*
+                  - !Sub arn:aws:ecs:${AWS::Region}:${AWS::AccountId}:cluster/${Prefix}-*
+                  - !Sub arn:aws:ecs:${AWS::Region}:${AWS::AccountId}:task-definition/${Prefix}-*:*
+              - Sid: ActionsWithoutResourceNames
+                Effect: Allow
+                Action: [lambda:CreateEventSourceMapping, lambda:GetEventSourceMapping, lambda:ListEventSourceMappings,
+                         lambda:GetLayerVersion, ecs:RegisterTaskDefinition, ecs:DescribeTaskDefinition,
+                         ecs:CreateCluster, ecs:DescribeClusters, ecs:ListTagsForResource, ec2:Describe*,
+                         sqs:ListQueues, states:ListStateMachines, dynamodb:ListTables, dynamodb:DescribeLimits]
+                Resource: "*"
+              - Sid: EdgeAndApiServices
+                Effect: Allow
+                Action: [apigateway:*, cloudfront:*, acm:*, cloudwatch:*, application-autoscaling:*]
+                Resource: "*"
+              - Sid: Logs
+                Effect: Allow
+                Action: logs:*
+                Resource:
+                  - !Sub arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${Prefix}-*
+                  - !Sub arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${Prefix}-*:*
+                  - !Sub arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/${Prefix}/*
+                  - !Sub arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/${Prefix}/*:*
+              - Sid: LogDeliveries
+                Effect: Allow
+                Action: [logs:CreateLogDelivery, logs:GetLogDelivery, logs:UpdateLogDelivery, logs:DeleteLogDelivery,
+                         logs:ListLogDeliveries, logs:PutResourcePolicy, logs:DescribeResourcePolicies,
+                         logs:DescribeLogGroups]
+                Resource: "*"
+              - Sid: OwnBucketsAndRepos
+                Effect: Allow
+                Action: [s3:*, ecr:*]
+                Resource:
+                  - !Sub arn:aws:s3:::${BucketPrefix}-*
+                  - !Sub arn:aws:ecr:${AWS::Region}:${AWS::AccountId}:repository/${BucketPrefix}*
+              - Sid: EcrToken
+                Effect: Allow
+                Action: [ecr:GetAuthorizationToken, ecr:CreateRepository, s3:ListAllMyBuckets]
+                Resource: "*"
+              - Sid: OwnParameters
+                Effect: Allow
+                Action: [ssm:PutParameter, ssm:DeleteParameter, ssm:GetParameter, ssm:GetParameters,
+                         ssm:AddTagsToResource, ssm:DescribeParameters]
+                Resource: !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${BucketPrefix}/*
+              - Sid: CreateRolesOnlyWithTheBoundary
+                Effect: Allow
+                Action: [iam:CreateRole, iam:PutRolePolicy, iam:AttachRolePolicy, iam:PutRolePermissionsBoundary]
+                Resource: !Sub arn:aws:iam::${AWS::AccountId}:role/${Prefix}-*
+                Condition:
+                  StringEquals: {iam:PermissionsBoundary: !Ref RoleBoundary}
+              - Sid: ManageOwnRoles
+                Effect: Allow
+                Action: [iam:GetRole, iam:GetRolePolicy, iam:ListRolePolicies, iam:ListAttachedRolePolicies,
+                         iam:DeleteRolePolicy, iam:DetachRolePolicy, iam:DeleteRole, iam:TagRole, iam:UntagRole,
+                         iam:UpdateAssumeRolePolicy, iam:UpdateRole, iam:UpdateRoleDescription, iam:PassRole]
+                Resource: !Sub arn:aws:iam::${AWS::AccountId}:role/${Prefix}-*
+              - Sid: ServiceLinkedRoles
+                Effect: Allow
+                Action: iam:CreateServiceLinkedRole
+                Resource: "*"
+                Condition:
+                  StringLike:
+                    iam:AWSServiceName: [ecs.amazonaws.com, ops.apigateway.amazonaws.com,
+                                         application-autoscaling.amazonaws.com]
+              - Sid: NoBoundaryEscape
+                Effect: Deny
+                Action: [iam:DeleteRolePermissionsBoundary, iam:CreateUser, iam:CreateAccessKey,
+                         iam:CreatePolicy, iam:CreatePolicyVersion, iam:SetDefaultPolicyVersion]
+                Resource: "*"
+
+  # ---------- (3) Deploy policy + GitHub Actions OIDC role ----------
+  BuilderPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: !Sub ${Prefix}-builder
+      Description: Allows deploying and testing only the shorts-studio-next stacks.
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: WhoAmIAndValidate
+            Effect: Allow
+            Action: [sts:GetCallerIdentity, cloudformation:ValidateTemplate, cloudformation:ListStacks,
+                     cloudformation:GetTemplateSummary, cloudformation:DescribeStacks]
+            Resource: "*"
+          - Sid: OwnStacksThroughTheExecRoleOnly
+            Effect: Allow
+            Action: [cloudformation:CreateStack, cloudformation:UpdateStack, cloudformation:CreateChangeSet]
+            Resource: !Sub arn:aws:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/${BucketPrefix}*/*
+            Condition:
+              StringEquals: {cloudformation:RoleArn: !GetAtt CfnExecRole.Arn}
+          - Sid: OwnStacksRead
+            Effect: Allow
+            Action: [cloudformation:DescribeStackEvents, cloudformation:DescribeStackResources,
+                     cloudformation:DescribeStackResource, cloudformation:ListStackResources,
+                     cloudformation:GetTemplate, cloudformation:DescribeChangeSet,
+                     cloudformation:ExecuteChangeSet, cloudformation:DeleteChangeSet,
+                     cloudformation:ListChangeSets, cloudformation:DeleteStack,
+                     cloudformation:CancelUpdateStack, cloudformation:ContinueUpdateRollback]
+            Resource: !Sub arn:aws:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/${BucketPrefix}*/*
+          - Sid: PassTheExecRoleOnly
+            Effect: Allow
+            Action: iam:PassRole
+            Resource: !GetAtt CfnExecRole.Arn
+            Condition:
+              StringEquals: {iam:PassedToService: cloudformation.amazonaws.com}
+          - Sid: TestOwnResources
+            Effect: Allow
+            Action: [dynamodb:DescribeTable, dynamodb:GetItem, dynamodb:Query, dynamodb:Scan,
+                     dynamodb:PutItem, dynamodb:UpdateItem, dynamodb:DeleteItem, dynamodb:BatchWriteItem,
+                     sqs:SendMessage, sqs:GetQueueAttributes, sqs:ReceiveMessage, sqs:PurgeQueue,
+                     states:StartExecution, states:StopExecution, states:DescribeExecution,
+                     states:ListExecutions, states:GetExecutionHistory,
+                     lambda:InvokeFunction, lambda:GetFunction, lambda:GetFunctionConfiguration,
+                     lambda:UpdateFunctionCode]
+            Resource:
+              - !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${Prefix}-*
+              - !Sub arn:aws:sqs:${AWS::Region}:${AWS::AccountId}:${Prefix}-*
+              - !Sub arn:aws:states:${AWS::Region}:${AWS::AccountId}:stateMachine:${Prefix}-*
+              - !Sub arn:aws:states:${AWS::Region}:${AWS::AccountId}:execution:${Prefix}-*:*
+              - !Sub arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:${Prefix}-*
+          - Sid: OwnBuckets
+            Effect: Allow
+            Action: [s3:ListBucket, s3:GetObject, s3:PutObject, s3:DeleteObject]
+            Resource: [!Sub "arn:aws:s3:::${BucketPrefix}-*", !Sub "arn:aws:s3:::${BucketPrefix}-*/*"]
+          - Sid: PushOwnImages
+            Effect: Allow
+            Action: [ecr:BatchCheckLayerAvailability, ecr:InitiateLayerUpload, ecr:UploadLayerPart,
+                     ecr:CompleteLayerUpload, ecr:PutImage, ecr:BatchGetImage, ecr:DescribeImages,
+                     ecr:GetDownloadUrlForLayer]
+            Resource: !Sub arn:aws:ecr:${AWS::Region}:${AWS::AccountId}:repository/${BucketPrefix}*
+          - Sid: ReadOnlyDebug
+            Effect: Allow
+            Action: [ecr:GetAuthorizationToken, logs:DescribeLogGroups, logs:DescribeLogStreams,
+                     logs:GetLogEvents, logs:FilterLogEvents, ecs:DescribeTasks, ecs:ListTasks,
+                     ssm:DescribeParameters, cloudfront:CreateInvalidation, cloudfront:GetDistribution,
+                     cloudfront:GetInvalidation]
+            Resource: "*"
+
+  GitHubDeployRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub ${Prefix}-github-deploy
+      Description: GitHub Actions (OIDC) deploys the shorts-studio-next* stacks through shorts-next-cfn-exec.
+      MaxSessionDuration: 3600
+      ManagedPolicyArns: [!Ref BuilderPolicy]
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: !Sub arn:aws:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+              StringLike:
+                token.actions.githubusercontent.com:sub:
+                  - !Sub repo:${GitHubRepo}:ref:refs/heads/main
+                  - !Sub repo:${GitHubRepo}:ref:refs/heads/feat/serverless-*
+                  - !Sub repo:${GitHubRepoId}:ref:refs/heads/main
+                  - !Sub repo:${GitHubRepoId}:ref:refs/heads/feat/serverless-*
+      Tags:
+        - {Key: app, Value: shorts-studio-next}
+
+Outputs:
+  RoleBoundaryArn:
+    Value: !Ref RoleBoundary
+  CfnExecRoleArn:
+    Value: !GetAtt CfnExecRole.Arn
+  GitHubDeployRoleArn:
+    Value: !GetAtt GitHubDeployRole.Arn

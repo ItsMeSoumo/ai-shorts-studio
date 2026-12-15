@@ -1,0 +1,17 @@
+# Exact versions for the server image (tested locally on 2026-11-26). Bump deliberately, one PR at a time.
+claude-agent-sdk==0.2.189
+fastapi==0.165.0
+starlette==1.10.0
+uvicorn==0.54.0
+pydantic==2.14.4
+pydantic-settings==2.16.3
+python-multipart==0.0.34
+SQLAlchemy==2.1.9
+PyYAML==6.0.4
+pillow==13.0.0
+numpy==2.5.1
+opencv-python-headless==5.1.0.95
+requests==2.34.2
+anyio==4.16.0
+yt-dlp==2026.11.23
+yt-dlp-ejs==0.8.0

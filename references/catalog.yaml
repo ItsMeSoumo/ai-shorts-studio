@@ -1,0 +1,109 @@
+# References studied before the app (training/styles/explainer-taste.md), for `python -m app.reference_import`.
+# Titles and notes are what marketing sees on the References page; marketing can change them there afterwards.
+# `skip: true` = reviewed and rejected ("nothing to learn"), so it is not imported.
+# The notes are English translations of the original review in explainer-taste.md; the meaning is kept.
+
+ishan_sharma_SN1pPQg-5PU:
+  title: "Have you tried this? (Ishan Sharma)"
+  notes: |-
+    I want the infographic style seen at 0:03.
+    Text changes size through the video (sometimes small, sometimes big, sometimes coloured) and it is arranged so it
+    still looks good. I want that, but it must never become annoying.
+    Some text appears plainly and some floats in with an animation. Both work.
+
+ishan_sharma_5HPfF6mCq2I:
+  title: "Do you have guts to do this? (Ishan Sharma)"
+  notes: |-
+    Around 0:13-0:14 there is a double zoom-in camera move. Use something like it: double zoom-in and double zoom-out.
+    Use the same fonts as this video (only fonts we hold a licence for).
+    The main points in a big secondary font.
+    Captions in the primary font at about 80-90% size, white, 2-3 words at a time.
+
+opus_split_maps:
+  title: "Split maps"
+  notes: |-
+    The B-roll system is good. Keep two split screens at least 90% of the time. In the last 10% (the outro) presenter can
+    be full screen. Otherwise use a split screen with infographics or B-roll, or full-screen B-roll and infographics,
+    with less of presenter on screen.
+    The other animations are fine. Leave out the signs and landmarks for now; they can be copied later.
+
+opus_blurred_serif:
+  title: "Blurred serif"
+  notes: |-
+    Excellent. I want videos like this one overall, with text in different positions.
+    Very, very clean fonts. Copy the overall cleanliness.
+    Look at the frames yourself and try to match them.
+
+opus_wood_serif:
+  title: "Wood serif"
+  notes: |-
+    The two best things: the CapCut-style camera motion, where the face always stays in the centre of the screen and
+    everything else moves around it; and the B-roll behind the speaker, which suits us because we already film on a
+    green screen.
+
+opus_founder_archive:
+  title: "Founder archive"
+  notes: |-
+    Very nice video.
+    Take its infographic style, and learn the arrow animations around 4-5 s.
+    Learn how it places several B-roll clips at once: it shows three together and it does not look awkward.
+    Scene changes use very good transitions.
+
+opus_bluewall_growth:
+  title: "Blue wall growth"
+  notes: |-
+    Excellent B-roll styling for someone filmed on a green screen. Use this style.
+
+opus_cobalt_cards:
+  title: "Cobalt cards"
+  notes: |-
+    When the speaker says "waiting for the right moment", watch how the text appears and note it.
+
+opus_bookshelf_glass:
+  title: "Bookshelf glass"
+  notes: |-
+    Good infographic style.
+
+opus_monitor_course:
+  title: "Monitor course"
+  notes: |-
+    The whole video looks like the work of a professional editor. Study it and take the important lessons.
+
+opus_orange_accent:
+  title: "Orange accent"
+  notes: |-
+    Very good animations. We would need these; the editor would have to write the code for them itself.
+
+opus_fast_paper:
+  title: "Fast paper"
+  notes: |-
+    Uses very high-quality assets and may not be easy to automate. Check first; if it is not easy, skip it for now.
+
+opus_restaurant_doc:
+  title: "Restaurant documentary"
+  notes: |-
+    The storyline uses classic old-school assets. These probably cannot be copied.
+
+opus_ringlight_red:
+  title: "Ring light red"
+  notes: |-
+    At 12 s the B-roll image and the animation on it are good. Nothing else to copy.
+
+opus_story_arc:
+  title: "Story arc"
+  notes: |-
+    Good for learning split screens: the speaker at the bottom, B-roll and animations above, and the speaker fitted
+    neatly inside a box.
+
+run2_clip01:
+  title: "Shorts Studio kinetic story (our own earlier short)"
+  notes: ""
+
+# Reviewed and rejected: nothing to learn.
+opus_lamp_money: {skip: true}
+opus_office_desk: {skip: true}
+opus_window_serif: {skip: true}
+opus_quiet_office: {skip: true}
+opus_teal_words: {skip: true}
+opus_red_caps: {skip: true}
+opus_glass_timeline: {skip: true}

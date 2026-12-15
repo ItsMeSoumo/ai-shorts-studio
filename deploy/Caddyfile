@@ -1,0 +1,33 @@
+# HTTPS (Let's Encrypt, automatic) + one login per person in front of the app (ADR-0003).
+# STUDIO_DOMAIN and ACME_EMAIL come from /etc/shorts-studio/studio.env.
+# Users live in /etc/shorts-studio/caddy-users ("name $2a$14$hash" per line; make a hash with `caddy hash-password`).
+# The name may be an email address. Only the bcrypt hash is stored, never the password.
+{
+	email {$ACME_EMAIL}
+}
+
+{$STUDIO_DOMAIN} {
+	encode zstd gzip
+
+	basic_auth {
+		import /etc/caddy/users
+	}
+
+	# no uploads: videos come in as Drive links (ADR-0007), so no request needs a big body
+	request_body {
+		max_size 20MB
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		-Server
+	}
+
+	# flush_interval -1 keeps the live progress stream (Server-Sent Events) flowing
+	reverse_proxy app:8000 {
+		flush_interval -1
+	}
+}

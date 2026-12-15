@@ -1,0 +1,50 @@
+[project]
+name = "shorts-studio"
+version = "0.1.0"
+description = "Shorts Studio: an AI editor (Claude Agent SDK) that turns talking-head clips into reviewed 9:16 shorts."
+requires-python = ">=3.12"
+dependencies = [
+  "claude-agent-sdk",
+  "pydantic-settings>=2",
+  "requests>=2.31",
+  "pillow>=10",
+  "numpy>=2",            # tools/keyer.py (ADR-0010)
+  "pyyaml>=6",
+  "fastapi>=0.115",
+  "uvicorn>=0.30",
+  "sqlalchemy>=2.0",
+  "google-auth>=2.30",   # Drive import with a service account (ADR-0007); no file uploads, so no python-multipart
+  "boto3>=1.35",
+  "opencv-python-headless>=4.10",   # tools/reference_study.py camera (ADR-0017), Apache-2.0
+  "yt-dlp>=2026.11.23",   # YouTube references (ADR-0018 §9), Unlicense
+  "yt-dlp-ejs>=0.8.0",    # its YouTube challenge scripts, pinned so nothing is fetched at run time
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "pytest-asyncio>=0.23", "ruff>=0.6", "httpx>=0.27"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["app*"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+extend-exclude = ["jobs", "references", "library", "samples", "assets", "third_party"]  # third_party: verbatim upstream copies
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+
+[tool.ruff.lint.per-file-ignores]
+# Legacy bake-off script kept as-is until M2 replaces it.
+"tools/cut_clips.py" = ["E731", "B007"]
+# These modules emit HTML/CSS templates; breaking those lines hurts readability more than it helps.
+"app/gfx/**/*.py" = ["E501"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests", "tools"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"

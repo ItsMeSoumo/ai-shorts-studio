@@ -1,0 +1,8 @@
+[Unit]
+Description=Shorts Studio: deploy the new ECR :main image when the studio is idle (ADR-0019)
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/bash /opt/shorts-studio/deploy/auto-update.sh

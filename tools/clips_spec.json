@@ -1,0 +1,27 @@
+{
+  "source": "raw_footage/long_form_video_1.mp4",
+  "transcript": "jobs/exp-01/edit/words.json",
+  "excluded_range_s": [50.4, 107.0],
+  "excluded_reason": "Used in exp-01..exp-04; the editor agent has seen it, so it would bias Variant B.",
+  "clips": [
+    {"id": "clip_01", "slug": "hook-question", "type": "Hook question -> personal reason",
+     "start_phrase": "can i ask you something", "start_near": 1.7,
+     "end_phrase": "the same decision", "end_near": 49.7},
+    {"id": "clip_02", "slug": "black-friday", "type": "Analogy story",
+     "start_phrase": "let me put this another way", "start_near": 156.1,
+     "end_phrase": "a good purchase", "end_near": 210.4, "pad_after": 0.5,
+     "pad_note": "Speech energy runs to 210.74s; silence 210.74-211.09s, so end inside it."},
+    {"id": "clip_03", "slug": "pick-the-bottom", "type": "Three scenarios (numbers)",
+     "start_phrase": "can you really pick the bottom", "start_near": 312.0,
+     "end_phrase": "look very different", "end_near": 362.2},
+    {"id": "clip_04", "slug": "paper-loss", "type": "Emotional question + reassurance (numbers)",
+     "start_phrase": "here's a question that can be surprisingly emotional", "start_near": 466.5,
+     "end_phrase": "force you to do anything", "end_near": 512.0},
+    {"id": "clip_05", "slug": "rent-dead-money", "type": "Myth-buster (contains a stumble to clean)",
+     "start_phrase": "you have probably heard", "start_near": 772.0,
+     "end_phrase": "reduced to one slogan", "end_near": 804.0},
+    {"id": "clip_06", "slug": "five-questions", "type": "List / checklist (contains retakes to clean)",
+     "start_phrase": "before you look", "start_near": 1417.0,
+     "end_phrase": "with the same money", "end_near": 1460.0, "end_occurrence": "last"}
+  ]
+}

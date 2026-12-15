@@ -1,0 +1,109 @@
+# Deploy the serverless studio API + UI on every push to main: build the API zip, upload it, update the stack.
+name: studio-next deploy
+
+on:
+  push:
+    branches: [main, "feat/serverless-*"]
+    paths: ["app/**", "web/**", "training/**", "library/**", "assets/**", "deploy/serverless/**",
+            ".github/workflows/studio-next.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: studio-next-deploy
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: ap-south-1
+  STACK: shorts-studio-next-poc
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Did the template change?
+        id: tpl
+        run: |
+          before="${{ github.event.before }}"
+          if [ "${{ github.event_name }}" != push ] || [ -z "$before" ] || [ "$before" = 0000000000000000000000000000000000000000 ] \
+             || ! git cat-file -e "$before" 2>/dev/null || ! git diff --quiet "$before" "$GITHUB_SHA" -- deploy/serverless/poc.yaml; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Build the UI
+        working-directory: web
+        run: npm ci --no-audit --no-fund && npm run build
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build the API zip
+        run: python -I deploy/serverless/build_api_zip.py --out "build/api-${GITHUB_SHA::7}.zip"
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Resolve account resources
+        id: aws
+        run: |
+          acct=$(aws sts get-caller-identity --query Account --output text)
+          echo "bucket=shorts-studio-next-artifacts-${acct}" >> "$GITHUB_OUTPUT"
+          echo "cfn_role=arn:aws:iam::${acct}:role/shorts-next-cfn-exec" >> "$GITHUB_OUTPUT"
+
+      - name: Upload the zip
+        run: aws s3 cp "build/api-${GITHUB_SHA::7}.zip" "s3://${{ steps.aws.outputs.bucket }}/api-${GITHUB_SHA::7}.zip" --only-show-errors
+
+      - name: Update the code only (fast path)
+        if: steps.tpl.outputs.changed == 'false'
+        run: |
+          if aws lambda get-function --function-name shorts-next-api-poc >/dev/null 2>&1; then
+            aws lambda update-function-code --function-name shorts-next-api-poc --s3-bucket "${{ steps.aws.outputs.bucket }}" \
+              --s3-key "api-${GITHUB_SHA::7}.zip" --query LastUpdateStatus --output text
+            aws lambda wait function-updated-v2 --function-name shorts-next-api-poc
+          else
+            echo "Function not created yet; running stack deploy."
+            aws cloudformation deploy --stack-name "$STACK" --template-file deploy/serverless/poc.yaml \
+              --role-arn "${{ steps.aws.outputs.cfn_role }}" --capabilities CAPABILITY_NAMED_IAM \
+              --no-fail-on-empty-changeset --parameter-overrides "CodeKey=api-${GITHUB_SHA::7}.zip"
+          fi
+
+      - name: Update the stack
+        if: steps.tpl.outputs.changed == 'true'
+        run: |
+          aws cloudformation deploy --stack-name "$STACK" --template-file deploy/serverless/poc.yaml \
+            --role-arn "${{ steps.aws.outputs.cfn_role }}" --capabilities CAPABILITY_NAMED_IAM --no-fail-on-empty-changeset \
+            --parameter-overrides "CodeKey=api-${GITHUB_SHA::7}.zip"
+
+      - name: Smoke test
+        run: |
+          site=$(aws cloudformation describe-stacks --stack-name "$STACK" \
+            --query "Stacks[0].Outputs[?OutputKey=='StudioUrl'].OutputValue" --output text)
+          site="${site%/}"
+          for i in 1 2 3 4 5 6; do
+            code=$(curl -s -o /dev/null -w '%{http_code}' "$site/healthz") && [ "$code" = 200 ] && break; sleep 10
+          done
+          [ "$code" = 200 ] || { echo "healthz answered $code"; exit 1; }
+          api=$(curl -s -o /dev/null -w '%{http_code}' "$site/api/workspaces")
+          [ "$api" = 401 ] || { echo "expected 401 without login, got $api"; exit 1; }
+          page=$(curl -s -o /dev/null -w '%{http_code}' "$site/login")
+          [ "$page" = 200 ] || { echo "login page answered $page"; exit 1; }
+          echo "Smoke test passed on $site (healthz 200, api 401, login 200)"

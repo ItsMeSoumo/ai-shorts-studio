@@ -1,0 +1,7 @@
+# Store text with LF so Windows laptops and the Linux server see the same files.
+* text=auto eol=lf
+*.ps1 text eol=crlf
+*.ttf binary
+*.otf binary
+*.png binary
+*.jpg binary
