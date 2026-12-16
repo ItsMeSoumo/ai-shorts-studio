@@ -278,6 +278,8 @@ Resources:
                 ValueFrom: !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/shorts-studio/groq_api_key
               - Name: SECRET_PIXABAY_API_KEY
                 ValueFrom: !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/shorts-studio/pixabay_api_key
+              - Name: SECRET_DRIVE_SA_JSON
+                ValueFrom: !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/shorts-studio/drive_sa_json
             - !Ref AWS::NoValue
 
   # ---------- optional external dispatch user ----------

@@ -117,14 +117,19 @@ def test_a_bad_remote_key_stops_the_download(tmp_path: Path):
 
 
 def test_secrets_move_from_the_environment_into_private_files(tmp_path: Path):
-    env = {"SECRET_CLAUDE_OAUTH_TOKEN": "tok-123", "SECRET_PIXABAY_API_KEY": "pix", "OTHER": "x"}
+    env = {"SECRET_CLAUDE_OAUTH_TOKEN": "tok-123", "SECRET_PIXABAY_API_KEY": "pix",
+           "SECRET_DRIVE_SA_JSON": '{"type":"service_account"}', "OTHER": "x"}
     names = task.materialize_secrets(env, tmp_path)
-    assert names == ["CLAUDE_CODE_OAUTH_TOKEN_FILE", "PIXABAY_API_KEY_FILE"]
-    assert "SECRET_CLAUDE_OAUTH_TOKEN" not in env and "SECRET_PIXABAY_API_KEY" not in env
+    assert names == ["CLAUDE_CODE_OAUTH_TOKEN_FILE", "PIXABAY_API_KEY_FILE", "GOOGLE_SERVICE_ACCOUNT_FILE"]
+    assert ("SECRET_CLAUDE_OAUTH_TOKEN" not in env and "SECRET_PIXABAY_API_KEY" not in env
+            and "SECRET_DRIVE_SA_JSON" not in env)
     token = Path(env["CLAUDE_CODE_OAUTH_TOKEN_FILE"])
     assert token.read_text(encoding="utf-8") == "tok-123"
+    drive_sa = Path(env["GOOGLE_SERVICE_ACCOUNT_FILE"])
+    assert drive_sa.read_text(encoding="utf-8") == '{"type":"service_account"}'
     if os.name != "nt":                                                   # Windows has no POSIX modes
         assert stat.S_IMODE(token.stat().st_mode) == 0o600
+        assert stat.S_IMODE(drive_sa.stat().st_mode) == 0o600
     assert env["OTHER"] == "x"
 
 

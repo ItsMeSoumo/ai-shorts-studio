@@ -21,11 +21,16 @@ Parameters:
     Type: String
     Default: /shorts-studio-next/basic_auth_hash
     Description: SSM SecureString holding the PBKDF2 hash of the shared password (never in git).
+  DriveServiceAccountParameter:
+    Type: String
+    Default: /shorts-studio/drive_sa_json
+    Description: Optional SSM SecureString holding the Google Drive service account JSON key (never in git).
 
 Conditions:
   HasCode: !Not [!Equals [!Ref CodeKey, ""]]
   HasCustomBoundary: !Not [!Equals [!Ref RoleBoundaryArn, ""]]
   HasDomain: !And [!Condition HasCode, !Not [!Equals [!Ref DomainName, ""]]]
+  HasDriveServiceAccount: !Not [!Equals [!Ref DriveServiceAccountParameter, ""]]
 
 Resources:
   ArtifactsBucket:
@@ -71,7 +76,12 @@ Resources:
                 Resource: !GetAtt ApiLogGroup.Arn
               - Effect: Allow
                 Action: ssm:GetParameter
-                Resource: !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter${LoginHashParameter}
+                Resource:
+                  - !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter${LoginHashParameter}
+                  - !If
+                    - HasDriveServiceAccount
+                    - !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter${DriveServiceAccountParameter}
+                    - !Ref AWS::NoValue
               - Effect: Allow
                 Action: kms:Decrypt
                 Resource: "*"
@@ -105,6 +115,7 @@ Resources:
       Environment:
         Variables:
           BASIC_AUTH_HASH_PARAM: !Ref LoginHashParameter
+          GOOGLE_SERVICE_ACCOUNT_PARAM: !Ref DriveServiceAccountParameter
       LoggingConfig:
         LogGroup: !Ref ApiLogGroup
       Tags:

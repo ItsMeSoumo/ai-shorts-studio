@@ -37,6 +37,7 @@ SECRET_ENV = {
     "SECRET_GROQ_API_KEY": ("groq_api_key", "GROQ_API_KEY_FILE"),
     "SECRET_PIXABAY_API_KEY": ("pixabay_api_key", "PIXABAY_API_KEY_FILE"),
     "SECRET_LAMBDA_STACK_JSON": ("lambda-stack.json", "HYPERFRAMES_LAMBDA_STACK_FILE"),
+    "SECRET_DRIVE_SA_JSON": ("drive_sa.json", "GOOGLE_SERVICE_ACCOUNT_FILE"),
 }
 
 

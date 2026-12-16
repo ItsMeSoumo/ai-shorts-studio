@@ -8,12 +8,13 @@ from __future__ import annotations
 
 import os
 import time
+from pathlib import Path
 
 _t0 = time.perf_counter()
 os.environ.setdefault("STUDIO_ROOT", os.environ.get("LAMBDA_TASK_ROOT", "/var/task"))
-os.makedirs("/tmp/studio/references", exist_ok=True)
 os.environ.setdefault("DATABASE_URL", "sqlite:////tmp/studio/studio.db")
 os.environ.setdefault("REFERENCES_DIR", "/tmp/studio/references")
+os.makedirs(os.environ["REFERENCES_DIR"], exist_ok=True)
 
 
 def _login_hash() -> str:
@@ -29,7 +30,38 @@ def _login_hash() -> str:
     return value
 
 
+def _load_drive_service_account(ssm=None, target: Path | None = None) -> str | None:
+    """Write the Drive service account JSON from SSM to a 0600 file; optional so fresh stacks still start."""
+    existing = os.environ.get("GOOGLE_SERVICE_ACCOUNT_FILE", "").strip()
+    if existing:
+        return existing
+    name = os.environ.get("GOOGLE_SERVICE_ACCOUNT_PARAM", "").strip()
+    if not name:
+        return None
+    if ssm is None:
+        import boto3  # in the Lambda runtime
+
+        ssm = boto3.client("ssm")
+    try:
+        value = ssm.get_parameter(Name=name, WithDecryption=True)["Parameter"]["Value"].strip()
+    except Exception as exc:
+        if getattr(exc, "response", {}).get("Error", {}).get("Code") == "ParameterNotFound":
+            print(f"drive sa: {name} not set in SSM; Drive import stays disabled", flush=True)
+            return None
+        raise
+    if not value:
+        return None
+    path = target or Path("/tmp/studio/drive_sa.json")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(value)
+    os.environ["GOOGLE_SERVICE_ACCOUNT_FILE"] = str(path)
+    return str(path)
+
+
 os.environ["BASIC_AUTH_HASH"] = _login_hash()
+_load_drive_service_account()
 
 from mangum import Mangum  # noqa: E402
 
